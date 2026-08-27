@@ -2,11 +2,16 @@
 	"name": "ftc-pc-ds",
 	"version": "1.4.1",
 	"main": "build/index.js",
+	"bin": {
+		"ftc-cli": "build/cli.js"
+	},
 	"author": "",
 	"license": "MIT",
 	"scripts": {
 		"build": "node build.mjs",
-		"start": "electron ."
+		"start": "electron .",
+		"cli": "node build/cli.js",
+		"daemon": "node build/cli.js daemon"
 	},
 	"description": "",
 	"devDependencies": {

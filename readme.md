@@ -14,6 +14,60 @@ Prerequisites: you must have [NodeJS](https://nodejs.org/ens) installed
 - Run `npm run build` to build the app
 - Start the app using `npm start`
 
+## CLI
+
+The same Robocol connection can be used without opening the desktop UI. Build
+the project first with `npm run build`, then run `npm run cli -- <command>` (or
+`ftc-cli <command>` after installing the package).
+
+```text
+npm run cli -- list
+npm run cli -- init "My TeleOp"
+npm run cli -- start "My TeleOp"
+npm run cli -- telemetry --json
+npm run cli -- telemetry --live
+```
+
+The first normal command starts a small local background daemon. It owns the
+single Robocol UDP connection and keeps the heartbeat alive after the command
+exits, so one terminal can start an opmode while another reads telemetry:
+
+```text
+npm run cli -- start "My TeleOp"
+npm run cli -- telemetry --json
+npm run cli -- status
+npm run cli -- shutdown
+```
+
+`start` initializes the selected opmode and then starts it. `init`, `run`, and
+`stop` return after their command is acknowledged; `telemetry` stays attached
+until Ctrl-C (or use `--once` for one packet). `telemetry --live` updates one
+in-place terminal display using ANSI escape codes and includes the local
+timestamp plus packet timestamp. Use `--json` for machine-readable output.
+To run the daemon explicitly in the foreground, use `npm run cli -- daemon`.
+Use `--robot <address>` to target a specific Robot Controller, otherwise the
+usual `192.168.43.1` and `192.168.49.1` discovery addresses are tried. Run
+`npm run cli -- --help` for all options.
+
+### WSL2 networking
+
+Robocol uses UDP, so a `netsh interface portproxy` entry does not forward it
+(`portproxy` is for TCP). If the CLI is running in WSL2, the default `auto`
+transport uses a persistent PowerShell UDP bridge, while the local daemon
+provides the single owner for all CLI commands. Use `--transport node` only
+when WSL can reach the Robot Controller directly (for example with mirrored
+networking).
+For mirrored networking, add this to `%UserProfile%\.wslconfig` and run
+`wsl --shutdown` before restarting WSL:
+
+```ini
+[wsl2]
+networkingMode=mirrored
+```
+
+Also close any mobile or desktop Driver Station already connected to the Robot
+Controller; only one Driver Station can own the Robocol connection.
+
 ## Keyboard controller
 
 If a hardware gamepad is not available, the app can send a synthetic gamepad from the keyboard.
