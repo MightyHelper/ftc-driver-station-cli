@@ -25,7 +25,8 @@ npm run cli -- list
 npm run cli -- init "My TeleOp"
 npm run cli -- start "My TeleOp"
 npm run cli -- telemetry --json
-npm run cli -- telemetry --live
+npm run cli -- telemetry
+npm run cli -- telemetry --no-ansi
 ```
 
 The first normal command starts a small local background daemon. It owns the
@@ -41,9 +42,12 @@ npm run cli -- shutdown
 
 `start` initializes the selected opmode and then starts it. `init`, `run`, and
 `stop` return after their command is acknowledged; `telemetry` stays attached
-until Ctrl-C (or use `--once` for one packet). `telemetry --live` updates one
-in-place terminal display using ANSI escape codes and includes the local
-timestamp plus packet timestamp. Use `--json` for machine-readable output.
+until Ctrl-C (or use `--once` for one packet). Telemetry uses an in-place ANSI
+display by default, keeping the latest user telemetry and system message in
+separate panes. It removes the FTC line-prefix markers, interprets simple
+colored HTML spans, and renders `h1`–`h4` headings as bold text. Each pane
+includes its local timestamp and packet timestamp. Use `--no-ansi` for the
+line-oriented output or `--json` for machine-readable output.
 To run the daemon explicitly in the foreground, use `npm run cli -- daemon`.
 Use `--robot <address>` to target a specific Robot Controller, otherwise the
 usual `192.168.43.1` and `192.168.49.1` discovery addresses are tried. Run

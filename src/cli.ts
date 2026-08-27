@@ -23,8 +23,8 @@ const SYSTEM_TELEMETRY_TAGS = new Set([
 
 interface CliOptions extends RobocolClientOptions {
     commandTimeoutMs: number;
+    ansi: boolean;
     json: boolean;
-    live: boolean;
     once: boolean;
     noInit: boolean;
     telemetry: boolean;
@@ -52,7 +52,7 @@ Commands:
   init <opmode>        Initialize an opmode.
   start <opmode>       Initialize, then start an opmode.
   run <opmode>         Start an already initialized opmode.
-  telemetry            Print telemetry until Ctrl-C.
+  telemetry            Print telemetry until Ctrl-C (live ANSI display by default).
   stop                 Return the robot to the stopped/idle opmode.
   status               Show the background daemon and connection status.
   daemon               Run the background daemon in the foreground.
@@ -70,7 +70,9 @@ Options:
   --timeout <ms>       Connection/command timeout (default: 5000).
   --transport <name>   UDP transport: auto, node, or powershell (default: auto).
   --powershell-path <p> PowerShell executable (default: powershell.exe).
-  --live               Render telemetry in-place using terminal escape codes.
+  --ansi               Render telemetry in-place using terminal escape codes (default).
+  --no-ansi            Use the line-oriented telemetry output.
+  --live               Alias for --ansi.
   --once               Exit after the first telemetry packet.
   --json               Emit machine-readable JSON.
   --no-init            With start, send only CMD_RUN_OP_MODE.
@@ -101,8 +103,8 @@ function parseInteger(value: string, option: string, max = Number.MAX_SAFE_INTEG
 function parseArgs(args: string[]): { command: string; operands: string[]; options: CliOptions } {
     const options: CliOptions = {
         commandTimeoutMs: 5000,
+        ansi: true,
         json: false,
-        live: false,
         once: false,
         noInit: false,
         telemetry: false,
@@ -123,8 +125,12 @@ function parseArgs(args: string[]): { command: string; operands: string[]; optio
             options.json = true;
             continue;
         }
-        if (arg === '--live') {
-            options.live = true;
+        if (arg === '--ansi' || arg === '--live') {
+            options.ansi = true;
+            continue;
+        }
+        if (arg === '--no-ansi') {
+            options.ansi = false;
             continue;
         }
         if (arg === '--once') {
@@ -344,13 +350,158 @@ function printTelemetry(packet: any, json: boolean) {
 function safeTelemetryValue(value: unknown) {
     return String(value)
         .replace(/\x1b/g, '?')
+        .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '?')
         .replace(/[\r\n]/g, '\\n');
 }
 
-function liveTelemetryLines(packet: any) {
-    const system = SYSTEM_TELEMETRY_TAGS.has(packet.tag);
+interface LiveTelemetryEntry {
+    packet: any;
+    receivedAt: string;
+}
+
+type AnsiColor = [number, number, number];
+
+const CSS_COLORS: Record<string, AnsiColor> = {
+    black: [0, 0, 0],
+    silver: [192, 192, 192],
+    gray: [128, 128, 128],
+    grey: [128, 128, 128],
+    white: [255, 255, 255],
+    maroon: [128, 0, 0],
+    red: [255, 0, 0],
+    purple: [128, 0, 128],
+    fuchsia: [255, 0, 255],
+    magenta: [255, 0, 255],
+    green: [0, 128, 0],
+    lime: [0, 255, 0],
+    olive: [128, 128, 0],
+    yellow: [255, 255, 0],
+    navy: [0, 0, 128],
+    blue: [0, 0, 255],
+    teal: [0, 128, 128],
+    aqua: [0, 255, 255],
+    cyan: [0, 255, 255],
+    orange: [255, 165, 0],
+};
+
+function htmlColor(value: string): AnsiColor | undefined {
+    const color = value.trim().toLowerCase();
+    const named = CSS_COLORS[color];
+    if (named) return named;
+
+    const hex = color.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i)?.[1];
+    if (hex) {
+        const expanded = hex.length === 3 ? hex.split('').map((part) => part + part).join('') : hex;
+        return [
+            Number.parseInt(expanded.slice(0, 2), 16),
+            Number.parseInt(expanded.slice(2, 4), 16),
+            Number.parseInt(expanded.slice(4, 6), 16),
+        ];
+    }
+
+    const rgb = color.match(/^rgba?\(([^)]+)\)$/i)?.[1];
+    if (!rgb) return undefined;
+
+    const components = rgb.split(',').slice(0, 3).map((component) => component.trim());
+    if (components.length !== 3) return undefined;
+
+    const values = components.map((component) => {
+        const percent = component.endsWith('%');
+        const number = Number.parseFloat(percent ? component.slice(0, -1) : component);
+        if (!Number.isFinite(number)) return undefined;
+        return Math.max(0, Math.min(255, percent ? number * 2.55 : number));
+    });
+    if (values.some((value) => value === undefined)) return undefined;
+    return values as AnsiColor;
+}
+
+function htmlStyleColor(attributes: string) {
+    const style = attributes.match(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    const styleText = style?.[1] || style?.[2] || style?.[3] || '';
+    const color = styleText.match(/(?:^|;)\s*color\s*:\s*([^;]+)/i)?.[1];
+    return color ? htmlColor(color) : undefined;
+}
+
+function htmlEntities(value: string) {
+    return value.replace(/&(?:amp|lt|gt|quot|apos|#(\d+)|#x([0-9a-f]+));/gi, (entity, decimal, hexadecimal) => {
+        if (decimal) return String.fromCodePoint(Number(decimal));
+        if (hexadecimal) return String.fromCodePoint(Number.parseInt(hexadecimal, 16));
+        return ({ '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&apos;': "'" } as Record<string, string>)[entity.toLowerCase()] || entity;
+    });
+}
+
+interface AnsiStyle {
+    bold: boolean;
+    color?: AnsiColor;
+}
+
+function ansiStyleCode(style: AnsiStyle) {
+    const codes: string[] = [];
+    if (style.bold) codes.push('1');
+    if (style.color) codes.push(`38;2;${style.color.join(';')}`);
+    return codes.length ? `\x1b[${codes.join(';')}m` : '';
+}
+
+function htmlToAnsi(value: unknown, baseStyle: AnsiStyle = { bold: false }) {
+    const source = String(value).replace(/\x1b/g, '?');
+    const tagPattern = /<\/?(span|h[1-4])(?:\s[^>]*)?>/gi;
+    const stack: Array<{ tag: string; style: AnsiStyle }> = [{ tag: '', style: { ...baseStyle } }];
+    let output = ansiStyleCode(stack[0].style);
+    let offset = 0;
+
+    const appendText = (text: string) => {
+        output += safeTelemetryValue(htmlEntities(text));
+    };
+
+    for (let match = tagPattern.exec(source); match; match = tagPattern.exec(source)) {
+        appendText(source.slice(offset, match.index));
+        const token = match[0];
+        const tag = match[1].toLowerCase();
+        const closing = token.startsWith('</');
+
+        if (closing) {
+            const index = [...stack].map((entry) => entry.tag).lastIndexOf(tag);
+            if (index > 0) {
+                stack.splice(index, 1);
+                output += '\x1b[0m' + ansiStyleCode(stack[stack.length - 1].style);
+            }
+        } else {
+            const parent = stack[stack.length - 1].style;
+            const style: AnsiStyle = {
+                bold: parent.bold || tag.startsWith('h'),
+                color: tag === 'span' ? htmlStyleColor(token) || parent.color : parent.color,
+            };
+            stack.push({ tag, style });
+            output += '\x1b[0m' + ansiStyleCode(style);
+        }
+
+        offset = match.index + token.length;
+    }
+
+    appendText(source.slice(offset));
+    if (stack.length > 1 || output.includes('\x1b[')) output += '\x1b[0m';
+    return output;
+}
+
+function ansiTelemetryLine(key: unknown, value: unknown) {
+    const keyText = String(key);
+    // FTC uses a NUL plus an internal line-number character (U+0180 + index)
+    // as an internal key for addLine() entries. It is not display content.
+    const linePrefix = /^(?:[\x00\x1b])?[\u0180-\u027f]/;
+    if (linePrefix.test(keyText)) return htmlToAnsi(value);
+
+    const renderedValue = htmlToAnsi(value);
+    if (!keyText) return renderedValue;
+    return `${htmlToAnsi(keyText)}: ${renderedValue}`;
+}
+
+function liveTelemetryLines(title: string, entry: LiveTelemetryEntry | undefined, system: boolean) {
+    if (!entry) return [`=== ${title} ===`, 'Waiting for a message...'];
+
+    const { packet, receivedAt } = entry;
     const lines = [
-        `Telemetry | ${new Date().toISOString()}`,
+        `=== ${title} ===`,
+        `Updated: ${receivedAt}`,
         `Tag: ${safeTelemetryValue(packet.tag || 'telemetry')}  Robot: ${safeTelemetryValue(packet.robotState)}`,
         `Packet timestamp: ${safeTelemetryValue(packet.timestamp)}`,
         '',
@@ -358,21 +509,39 @@ function liveTelemetryLines(packet: any) {
 
     for (const [key, value] of Object.entries(packet.strings || {})) {
         if (!system && key.startsWith('$') && key.endsWith('$')) continue;
-        lines.push(`${safeTelemetryValue(key)}: ${safeTelemetryValue(value)}`);
+        lines.push(ansiTelemetryLine(key, value));
     }
     for (const [key, value] of Object.entries(packet.numbers || {})) {
-        lines.push(`${safeTelemetryValue(key)}: ${Number(value).toFixed(4)}`);
+        lines.push(ansiTelemetryLine(key, Number(value).toFixed(4)));
     }
 
-    if (lines.length === 4) lines.push('(no telemetry data)');
+    if (lines.length === 5) lines.push('(no telemetry data)');
     return lines;
 }
 
 class LiveTelemetryRenderer {
     private lineCount = 0;
+    private telemetry?: LiveTelemetryEntry;
+    private system?: LiveTelemetryEntry;
 
     render(packet: any, json: boolean) {
-        const lines = json ? [JSON.stringify(packet)] : liveTelemetryLines(packet);
+        if (json) {
+            this.renderLines([JSON.stringify(packet)]);
+            return;
+        }
+
+        const entry = { packet, receivedAt: new Date().toISOString() };
+        if (SYSTEM_TELEMETRY_TAGS.has(packet.tag)) this.system = entry;
+        else this.telemetry = entry;
+
+        this.renderLines([
+            ...liveTelemetryLines('Telemetry', this.telemetry, false),
+            '',
+            ...liveTelemetryLines('System messages', this.system, true),
+        ]);
+    }
+
+    private renderLines(lines: string[]) {
         const lineCount = Math.max(this.lineCount, lines.length);
         let output = this.lineCount ? `\x1b[${this.lineCount}A` : '';
 
@@ -390,7 +559,7 @@ function streamTelemetry(port: number, options: CliOptions) {
         let settled = false;
         let buffer = '';
         let clientRequest: any;
-        const renderer = options.live ? new LiveTelemetryRenderer() : undefined;
+        const renderer = options.ansi && !options.json ? new LiveTelemetryRenderer() : undefined;
 
         const stop = () => finish();
         const cleanup = () => {
