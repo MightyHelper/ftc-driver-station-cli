@@ -42,8 +42,7 @@ interface PendingCommand {
 }
 
 /**
- * Small Node-side Robocol client. It deliberately contains no Electron or
- * Svelte dependencies so it can also be used by scripts importing the CLI.
+ * Small Node-side Robocol client with no UI dependencies.
  */
 export default class RobocolClient extends EventEmitter {
     readonly options: Required<RobocolClientOptions>;
