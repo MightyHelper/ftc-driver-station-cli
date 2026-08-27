@@ -1,4 +1,10 @@
-import { createServer } from 'node:http';
+import {
+    createServer,
+    type IncomingMessage,
+    type Server,
+    type ServerResponse,
+} from 'node:http';
+import type Telemetry from './librobocol/packets/telemetry';
 
 import RobocolClient, {
     Commands,
@@ -14,7 +20,7 @@ export interface DaemonOptions extends RobocolClientOptions {
     commandTimeoutMs?: number;
 }
 
-export function telemetryJson(packet: any) {
+export function telemetryJson(packet: Telemetry) {
     return {
         timestamp: packet.timestamp.toString(),
         tag: packet.tag,
@@ -32,7 +38,7 @@ function errorMessage(error: unknown) {
     return error instanceof Error ? error.message : String(error);
 }
 
-function sendJson(response: any, status: number, value: unknown) {
+function sendJson(response: ServerResponse, status: number, value: unknown) {
     const body = JSON.stringify(value);
     response.statusCode = status;
     response.setHeader('Content-Type', 'application/json');
@@ -40,7 +46,7 @@ function sendJson(response: any, status: number, value: unknown) {
     response.end(body);
 }
 
-function readJson(request: any): Promise<any> {
+function readJson(request: IncomingMessage): Promise<unknown> {
     return new Promise((resolve, reject) => {
         let body = '';
 
@@ -94,9 +100,9 @@ export default class RobocolDaemon {
     readonly httpPort: number;
     readonly commandTimeoutMs: number;
 
-    private server: any;
+    private server?: Server;
     private commandQueue = Promise.resolve();
-    private telemetrySubscribers = new Set<any>();
+    private telemetrySubscribers = new Set<ServerResponse>();
     private latestTelemetry?: ReturnType<typeof telemetryJson>;
     private lastError?: string;
 
@@ -118,7 +124,7 @@ export default class RobocolDaemon {
     }
 
     async start(): Promise<string | undefined> {
-        this.server = createServer((request: any, response: any) => {
+        this.server = createServer((request, response) => {
             this.handleRequest(request, response).catch((error) => {
                 if (!response.writableEnded) sendJson(response, 500, { error: errorMessage(error) });
             });
@@ -150,7 +156,7 @@ export default class RobocolDaemon {
         this.client.close();
     }
 
-    private async handleRequest(request: any, response: any) {
+    private async handleRequest(request: IncomingMessage, response: ServerResponse) {
         const url = new URL(request.url || '/', `http://${DAEMON_HOST}:${this.httpPort}`);
 
         if (request.method === 'GET' && url.pathname === '/health') {
@@ -165,7 +171,7 @@ export default class RobocolDaemon {
 
         if (request.method === 'GET' && url.pathname === '/opmodes') {
             const opModes = await this.runExclusive(async () => {
-                const result = waitFor<any[]>(this.client, 'opmodes', this.commandTimeoutMs);
+                const result = waitFor<unknown[]>(this.client, 'opmodes', this.commandTimeoutMs);
                 await this.client.sendCommand(Commands.RequestOpModeList);
                 return result;
             });
@@ -189,7 +195,7 @@ export default class RobocolDaemon {
         if (request.method === 'POST' && url.pathname === '/opmode/start') {
             const body = await readJson(request);
             const name = this.opModeName(body);
-            const initialized = body.noInit ? undefined : await this.init(name);
+            const initialized = this.noInitRequested(body) ? undefined : await this.init(name);
             const active = await this.run(name);
             sendJson(response, 200, { status: 'started', opmode: active, initialized: initialized || null });
             return;
@@ -217,15 +223,21 @@ export default class RobocolDaemon {
         sendJson(response, 404, { error: 'Not found' });
     }
 
-    private opModeName(body: any) {
-        const name = typeof body?.name === 'string' ? body.name.trim() : '';
+    private opModeName(body: unknown) {
+        const candidate = body && typeof body === 'object' ? body as { name?: unknown } : {};
+        const name = typeof candidate.name === 'string' ? candidate.name.trim() : '';
         if (!name) throw new Error('An opmode name is required');
         return name;
     }
 
+    private noInitRequested(body: unknown) {
+        const candidate = body && typeof body === 'object' ? body as { noInit?: unknown } : {};
+        return candidate.noInit === true;
+    }
+
     private init(name: string) {
         return this.runExclusive(async () => {
-            const notification = waitFor<any>(this.client, 'init', this.commandTimeoutMs);
+            const notification = waitFor<unknown>(this.client, 'init', this.commandTimeoutMs);
             await this.client.sendCommand(Commands.InitOpMode, name);
             return notification;
         });
@@ -233,7 +245,7 @@ export default class RobocolDaemon {
 
     private run(name: string) {
         return this.runExclusive(async () => {
-            const notification = waitFor<any>(this.client, 'run', this.commandTimeoutMs);
+            const notification = waitFor<unknown>(this.client, 'run', this.commandTimeoutMs);
             await this.client.sendCommand(Commands.RunOpMode, name);
             return notification;
         });
@@ -245,7 +257,7 @@ export default class RobocolDaemon {
         return result;
     }
 
-    private openTelemetryStream(response: any) {
+    private openTelemetryStream(response: ServerResponse) {
         response.statusCode = 200;
         response.setHeader('Content-Type', 'text/event-stream');
         response.setHeader('Cache-Control', 'no-cache');
@@ -268,7 +280,7 @@ export default class RobocolDaemon {
         }
     }
 
-    private writeTelemetry(response: any, packet: ReturnType<typeof telemetryJson>) {
+    private writeTelemetry(response: ServerResponse, packet: ReturnType<typeof telemetryJson>) {
         response.write(`data: ${JSON.stringify(packet)}\n\n`);
     }
 }
