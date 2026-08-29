@@ -170,18 +170,9 @@ function ansiTelemetryLine(key: string, value: string | number) {
     return `${htmlToAnsi(keyText)}: ${renderedValue}`;
 }
 
-interface LiveTelemetryEntry {
-    packet: TelemetryPacket;
-    receivedAt: string;
-}
-
-function liveTelemetryLines(title: string, entry: LiveTelemetryEntry | undefined, system: boolean) {
-    if (!entry) return [`=== ${title} ===`, 'Waiting for a message...'];
-
-    const { packet, receivedAt } = entry;
+export function formatTelemetryLines(packet: TelemetryPacket, system = false, receivedAt?: string) {
     const lines = [
-        `=== ${title} ===`,
-        `Updated: ${receivedAt}`,
+        ...(receivedAt ? [`Updated: ${receivedAt}`] : []),
         `Tag: ${safeTelemetryValue(packet.tag || 'telemetry')}  Robot: ${safeTelemetryValue(packet.robotState)}`,
         `Packet timestamp: ${safeTelemetryValue(packet.timestamp)}`,
         '',
@@ -195,8 +186,23 @@ function liveTelemetryLines(title: string, entry: LiveTelemetryEntry | undefined
         lines.push(ansiTelemetryLine(key, Number(value).toFixed(4)));
     }
 
-    if (lines.length === 5) lines.push('(no telemetry data)');
+    if (lines.length === (receivedAt ? 4 : 3)) lines.push('(no telemetry data)');
     return lines;
+}
+
+interface LiveTelemetryEntry {
+    packet: TelemetryPacket;
+    receivedAt: string;
+}
+
+function liveTelemetryLines(title: string, entry: LiveTelemetryEntry | undefined, system: boolean) {
+    if (!entry) return [`=== ${title} ===`, 'Waiting for a message...'];
+
+    const { packet, receivedAt } = entry;
+    return [
+        `=== ${title} ===`,
+        ...formatTelemetryLines(packet, system, receivedAt),
+    ];
 }
 
 export class LiveTelemetryRenderer {
@@ -229,12 +235,85 @@ export class LiveTelemetryRenderer {
     }
 }
 
+export interface TelemetrySubscription {
+    close(): void;
+}
+
+export function subscribeTelemetry(
+    port: number,
+    onPacket: (packet: TelemetryPacket) => void,
+    onError: (error: Error) => void,
+): TelemetrySubscription {
+    let closed = false;
+    let buffer = '';
+    let clientRequest: ClientRequest | undefined;
+
+    const fail = (error: Error) => {
+        if (!closed) onError(error);
+    };
+
+    clientRequest = request({
+        host: DAEMON_HOST,
+        port,
+        path: '/telemetry',
+        method: 'GET',
+        headers: { Accept: 'text/event-stream' },
+    }, (response) => {
+        if ((response.statusCode || 500) < 200 || (response.statusCode || 500) >= 300) {
+            response.resume();
+            fail(new Error(`Daemon returned HTTP ${response.statusCode}`));
+            return;
+        }
+
+        response.setEncoding('utf8');
+        response.on('data', (chunk) => {
+            buffer += chunk;
+            while (true) {
+                const end = buffer.indexOf('\n\n');
+                if (end < 0) break;
+
+                const event = buffer.slice(0, end);
+                buffer = buffer.slice(end + 2);
+                const data = event
+                    .split('\n')
+                    .filter((line) => line.startsWith('data:'))
+                    .map((line) => line.slice(5).trim())
+                    .join('\n');
+                if (!data) continue;
+
+                try {
+                    onPacket(JSON.parse(data) as TelemetryPacket);
+                    if (closed) return;
+                } catch (error) {
+                    fail(new Error(`Invalid telemetry event: ${errorMessage(error)}`));
+                    return;
+                }
+            }
+        });
+        response.on('end', () => fail(new Error('Telemetry stream closed')));
+        response.on('error', fail);
+    });
+
+    clientRequest.on('error', (error: Error) => {
+        if (closed && (error as Error & { code?: string }).code === 'ECONNRESET') return;
+        fail(error);
+    });
+    clientRequest.end();
+
+    return {
+        close() {
+            if (closed) return;
+            closed = true;
+            clientRequest?.destroy();
+        },
+    };
+}
+
 export function streamTelemetry(port: number, options: CliOptions) {
     return new Promise<void>((resolve, reject) => {
         let settled = false;
-        let buffer = '';
-        let clientRequest: ClientRequest | undefined;
         const renderer = options.ansi && !options.json ? new LiveTelemetryRenderer() : undefined;
+        let subscription: TelemetrySubscription | undefined;
 
         const stop = () => finish();
         const cleanup = () => {
@@ -245,67 +324,18 @@ export function streamTelemetry(port: number, options: CliOptions) {
             if (settled) return;
             settled = true;
             cleanup();
-            clientRequest?.destroy();
+            subscription?.close();
             if (error) reject(error);
             else resolve();
         };
 
-        clientRequest = request({
-            host: DAEMON_HOST,
-            port,
-            path: '/telemetry',
-            method: 'GET',
-            headers: { Accept: 'text/event-stream' },
-        }, (response) => {
-            if ((response.statusCode || 500) < 200 || (response.statusCode || 500) >= 300) {
-                response.resume();
-                finish(new Error(`Daemon returned HTTP ${response.statusCode}`));
-                return;
-            }
+        subscription = subscribeTelemetry(port, (packet) => {
+            if (renderer) renderer.render(packet);
+            else printTelemetry(packet, options.json);
 
-            response.setEncoding('utf8');
-            response.on('data', (chunk) => {
-                buffer += chunk;
-                while (true) {
-                    const end = buffer.indexOf('\n\n');
-                    if (end < 0) break;
-
-                    const event = buffer.slice(0, end);
-                    buffer = buffer.slice(end + 2);
-                    const data = event
-                        .split('\n')
-                        .filter((line) => line.startsWith('data:'))
-                        .map((line) => line.slice(5).trim())
-                        .join('\n');
-                    if (!data) continue;
-
-                    try {
-                        const packet = JSON.parse(data) as TelemetryPacket;
-                        if (renderer) renderer.render(packet);
-                        else printTelemetry(packet, options.json);
-                    } catch (error) {
-                        finish(new Error(`Invalid telemetry event: ${errorMessage(error)}`));
-                        return;
-                    }
-
-                    if (options.once) {
-                        finish();
-                        return;
-                    }
-                }
-            });
-            response.on('end', () => {
-                if (!settled) finish(options.once ? undefined : new Error('Telemetry stream closed'));
-            });
-            response.on('error', (error: Error) => finish(error));
-        });
-
-        clientRequest.on('error', (error: Error & { code?: string }) => {
-            if (settled && error.code === 'ECONNRESET') return;
-            finish(error);
-        });
+            if (options.once) finish();
+        }, finish);
         process.once('SIGINT', stop);
         process.once('SIGTERM', stop);
-        clientRequest.end();
     });
 }

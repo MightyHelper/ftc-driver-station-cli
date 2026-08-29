@@ -26,6 +26,7 @@ npm run cli -- start "My TeleOp"
 npm run cli -- telemetry --json
 npm run cli -- telemetry
 npm run cli -- telemetry --no-ansi
+npm run cli -- tui
 ```
 
 The first normal command starts a small local background daemon. It owns the
@@ -51,6 +52,19 @@ To run the daemon explicitly in the foreground, use `npm run cli -- daemon`.
 Use `--robot <address>` to target a specific Robot Controller, otherwise the
 usual `192.168.43.1` and `192.168.49.1` discovery addresses are tried. Run
 `npm run cli -- --help` for all options.
+
+### Interactive terminal UI
+
+Run `npm run cli -- tui` in an interactive terminal for a clickable opmode
+selector with live telemetry and system-message panes. Click an opmode to
+select it, then click `Init`, `Start`, `Stop`, `Refresh`, or `Quit`. Keyboard
+controls are also available: arrow keys or `j`/`k` select, `/` searches, `i`
+initializes, `Enter` or `s` starts, Space or `t` stops, `r` refreshes, and `q`
+quits. The terminal
+must support mouse tracking (Windows Terminal and most modern terminal
+emulators do); keyboard controls remain available otherwise. The opmode pane
+also includes a grey drag pad for gamepad 1's left stick; release the mouse to
+return the stick to neutral.
 
 ### WSL2 networking
 

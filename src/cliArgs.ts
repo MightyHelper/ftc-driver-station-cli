@@ -11,6 +11,7 @@ export function usage() {
   ftc-cli init <opmode> [options]
   ftc-cli start <opmode> [options]
   ftc-cli telemetry [options]
+  ftc-cli tui [options]
   ftc-cli stop [options]
   ftc-cli status [options]
   ftc-cli daemon [options]
@@ -22,6 +23,7 @@ Commands:
   start <opmode>       Initialize, then start an opmode.
   run <opmode>         Start an already initialized opmode.
   telemetry            Print telemetry until Ctrl-C (live ANSI display by default).
+  tui                  Interactive terminal UI with mouse and keyboard controls.
   stop                 Return the robot to the stopped/idle opmode.
   status               Show the background daemon and connection status.
   daemon               Run the background daemon in the foreground.

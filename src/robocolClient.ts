@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import { deserialize } from './librobocol/serialization';
 import type { DeserializeResult } from './librobocol/serialization';
 import Command from './librobocol/packets/command';
+import Gamepad from './librobocol/packets/gamepad';
 import Heartbeat from './librobocol/packets/heartbeat';
 import PeerDiscovery, { PeerType } from './librobocol/packets/peerDiscovery';
 import Telemetry from './librobocol/packets/telemetry';
@@ -158,6 +159,20 @@ export default class RobocolClient extends EventEmitter {
             const pending: PendingCommand = { command, resolve, reject, attempts: 0 };
             this.pending.set(key, pending);
             this.transmit(pending);
+        });
+    }
+
+    sendGamepad(gamepad: Gamepad): Promise<void> {
+        if (!this.remote || this.closed) {
+            return Promise.reject(new Error('Not connected to a robot'));
+        }
+
+        gamepad.seqNum = ++this.seqNum;
+        gamepad.timestamp = BigInt(Date.now());
+
+        return this.transport.send(gamepad.serialize(), this.options.robotPort, this.remote).catch((error) => {
+            this.handleTransportError(error);
+            throw error;
         });
     }
 

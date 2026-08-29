@@ -15,6 +15,7 @@ import {
 } from './cliTypes';
 import { printOpModes } from './opmodeOutput';
 import { streamTelemetry } from './telemetryRenderer';
+import { runTui } from './tui';
 
 function fail(message: string): never {
     throw new CliError(message);
@@ -96,6 +97,12 @@ export async function run(args: string[]) {
     if (command === 'shutdown') {
         if (operands.length) fail('shutdown does not take an opmode name');
         console.log(JSON.stringify(await httpJson<Record<string, unknown>>(options.serverPort, '/shutdown', 'POST'), null, options.json ? 2 : 0));
+        return;
+    }
+
+    if (command === 'tui' || command === 'ui') {
+        if (operands.length) fail('tui does not take an opmode name');
+        await runTui(options);
         return;
     }
 

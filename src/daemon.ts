@@ -5,6 +5,7 @@ import {
     type ServerResponse,
 } from 'node:http';
 import type Telemetry from './librobocol/packets/telemetry';
+import Gamepad, { GamepadID } from './librobocol/packets/gamepad';
 
 import RobocolClient, {
     Commands,
@@ -36,6 +37,15 @@ function stateName(state: number) {
 
 function errorMessage(error: unknown) {
     return error instanceof Error ? error.message : String(error);
+}
+
+function stickValue(body: unknown, key: 'leftStickX' | 'leftStickY') {
+    const candidate = body && typeof body === 'object' ? body as Record<string, unknown> : {};
+    const value = candidate[key];
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+        throw new Error(`${key} must be a finite number`);
+    }
+    return Math.max(-1, Math.min(1, value));
 }
 
 function sendJson(response: ServerResponse, status: number, value: unknown) {
@@ -105,11 +115,14 @@ export default class RobocolDaemon {
     private telemetrySubscribers = new Set<ServerResponse>();
     private latestTelemetry?: ReturnType<typeof telemetryJson>;
     private lastError?: string;
+    private gamepad1 = new Gamepad();
 
     constructor(options: DaemonOptions = {}) {
         this.httpPort = options.httpPort ?? DAEMON_PORT;
         this.commandTimeoutMs = options.commandTimeoutMs ?? 5000;
         this.client = new RobocolClient(options);
+        this.gamepad1.user = 1;
+        this.gamepad1.id = GamepadID.Synthetic;
 
         this.client.on('connected', () => {
             this.lastError = undefined;
@@ -181,6 +194,20 @@ export default class RobocolDaemon {
 
         if (request.method === 'GET' && url.pathname === '/telemetry') {
             this.openTelemetryStream(response);
+            return;
+        }
+
+        if (request.method === 'POST' && url.pathname === '/gamepad/1') {
+            const body = await readJson(request);
+            this.gamepad1.leftStickX = stickValue(body, 'leftStickX');
+            this.gamepad1.leftStickY = stickValue(body, 'leftStickY');
+            await this.client.sendGamepad(this.gamepad1);
+            sendJson(response, 200, {
+                status: 'sent',
+                gamepad: 1,
+                leftStickX: this.gamepad1.leftStickX,
+                leftStickY: this.gamepad1.leftStickY,
+            });
             return;
         }
 
