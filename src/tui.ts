@@ -47,7 +47,7 @@ interface Rect {
     height: number;
 }
 
-type TuiAction = 'init' | 'start' | 'stop' | 'refresh';
+type TuiAction = 'init' | 'start' | 'stop' | 'refresh' | 'restart';
 
 function stripAnsi(value: string) {
     return value.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '');
@@ -336,6 +336,7 @@ export class DriverStationTui {
             else if (character === 's' || character === '\r' || character === '\n') void this.perform('start');
             else if (character === 't' || character === ' ') void this.perform('stop');
             else if (character === 'r') void this.perform('refresh');
+            else if (character.toLowerCase() === 'x') void this.perform('restart');
             else if (character === 'j') this.moveSelection(1);
             else if (character === 'k') this.moveSelection(-1);
             else if (character === '/') {
@@ -439,7 +440,7 @@ export class DriverStationTui {
         }
 
         this.busy = true;
-        const actionLabel = { init: 'Initializing', start: 'Starting', stop: 'Stopping', refresh: 'Refreshing' }[action];
+        const actionLabel = { init: 'Initializing', start: 'Starting', stop: 'Stopping', refresh: 'Refreshing', restart: 'Restarting' }[action];
         this.status = action === 'refresh' ? 'Refreshing opmodes...' : `${actionLabel} ${opMode?.name || 'robot'}...`;
         this.render();
 
@@ -455,6 +456,9 @@ export class DriverStationTui {
             } else if (action === 'stop') {
                 await httpJson<Record<string, unknown>>(this.port, '/opmode/stop', 'POST');
                 this.status = 'Robot stopped';
+            } else if (action === 'restart') {
+                await httpJson<Record<string, unknown>>(this.port, '/robot/restart', 'POST');
+                this.status = 'Robot restart requested';
             } else {
                 const path = action === 'init' ? '/opmode/init' : '/opmode/start';
                 const body = action === 'start' ? { name: opMode!.name, noInit: this.noInit } : { name: opMode!.name };
@@ -557,6 +561,7 @@ export class DriverStationTui {
             { key: 'S', label: 'Start', action: () => void this.perform('start') },
             { key: 'Space', label: 'Stop', action: () => void this.perform('stop') },
             { key: 'R', label: 'Refresh', action: () => void this.perform('refresh') },
+            { key: 'X', label: 'Restart', action: () => void this.perform('restart') },
             { key: 'Q', label: 'Quit', action: () => this.quit() },
         ];
         let buttonX = 1;

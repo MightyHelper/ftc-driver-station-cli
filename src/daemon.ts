@@ -15,6 +15,7 @@ import RobocolClient, {
 export const DAEMON_HOST = '127.0.0.1';
 export const DAEMON_PORT = 20885;
 export const DEFAULT_OP_MODE_NAME = '$Stop$Robot$';
+const GAMEPAD_SEND_PERIOD_MS = 20;
 
 export interface DaemonOptions extends RobocolClientOptions {
     httpPort?: number;
@@ -116,6 +117,9 @@ export default class RobocolDaemon {
     private latestTelemetry?: ReturnType<typeof telemetryJson>;
     private lastError?: string;
     private gamepad1 = new Gamepad();
+    private gamepadSendActive = false;
+    private gamepadDirty = false;
+    private gamepadNextSendAt = 0;
 
     constructor(options: DaemonOptions = {}) {
         this.httpPort = options.httpPort ?? DAEMON_PORT;
@@ -158,6 +162,7 @@ export default class RobocolDaemon {
     }
 
     close() {
+        this.gamepadDirty = false;
         for (const response of this.telemetrySubscribers) response.end();
         this.telemetrySubscribers.clear();
 
@@ -201,9 +206,9 @@ export default class RobocolDaemon {
             const body = await readJson(request);
             this.gamepad1.leftStickX = stickValue(body, 'leftStickX');
             this.gamepad1.leftStickY = stickValue(body, 'leftStickY');
-            await this.client.sendGamepad(this.gamepad1);
+            this.queueGamepad();
             sendJson(response, 200, {
-                status: 'sent',
+                status: 'queued',
                 gamepad: 1,
                 leftStickX: this.gamepad1.leftStickX,
                 leftStickY: this.gamepad1.leftStickY,
@@ -241,6 +246,12 @@ export default class RobocolDaemon {
             return;
         }
 
+        if (request.method === 'POST' && url.pathname === '/robot/restart') {
+            await this.runExclusive(() => this.client.sendCommand(Commands.RestartRobot));
+            sendJson(response, 200, { status: 'restart requested' });
+            return;
+        }
+
         if (request.method === 'POST' && url.pathname === '/shutdown') {
             sendJson(response, 200, { status: 'shutting down' });
             setImmediate(() => this.close());
@@ -248,6 +259,38 @@ export default class RobocolDaemon {
         }
 
         sendJson(response, 404, { error: 'Not found' });
+    }
+
+    private queueGamepad() {
+        this.gamepadDirty = true;
+        if (this.gamepadSendActive) return;
+
+        this.gamepadSendActive = true;
+        void this.flushGamepad();
+    }
+
+    private async flushGamepad() {
+        try {
+            while (this.gamepadDirty && this.client.robotAddress) {
+                const waitMs = this.gamepadNextSendAt - Date.now();
+                if (waitMs > 0) {
+                    await new Promise((resolve) => setTimeout(resolve, waitMs));
+                }
+                if (!this.gamepadDirty || !this.client.robotAddress) break;
+
+                this.gamepadDirty = false;
+                await this.client.sendGamepad(this.gamepad1);
+                this.gamepadNextSendAt = Date.now() + GAMEPAD_SEND_PERIOD_MS;
+            }
+        } catch (error) {
+            this.lastError = errorMessage(error);
+        } finally {
+            this.gamepadSendActive = false;
+            if (this.gamepadDirty && this.client.robotAddress) {
+                this.gamepadSendActive = true;
+                void this.flushGamepad();
+            }
+        }
     }
 
     private opModeName(body: unknown) {

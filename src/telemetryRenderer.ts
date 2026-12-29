@@ -9,7 +9,27 @@ export const SYSTEM_TELEMETRY_TAGS = new Set([
     '$System$Warning$',
 ]);
 
-export function printTelemetry(packet: TelemetryPacket, json: boolean) {
+const lineKey = /^[\x00\x1b]?([\u0180-\uffff])$/;
+
+export function rawTelemetryLines(packet: TelemetryPacket) {
+    if (packet.tag) return [];
+    return Object.entries(packet.strings || {})
+        .filter(([key]) => key.startsWith('\x00') && lineKey.test(key))
+        .map(([, value]) => value);
+}
+
+export function isIdleTelemetry(packet: TelemetryPacket) {
+    const strings = Object.entries(packet.strings || {});
+    if (Object.keys(packet.numbers || {}).length) return false;
+    if (packet.tag === '$System$None$') {
+        return strings.every(([key, value]) => key === '$System$None$' && value === '');
+    }
+    if (packet.tag && packet.tag !== 'telemetry') return false;
+    const visible = strings.filter(([key]) => !(key.startsWith('$') && key.endsWith('$')));
+    return visible.length === 0 || (visible.length === 1 && lineKey.test(visible[0][0]) && visible[0][1] === 'Status : Robot is stopped');
+}
+
+export function printTelemetry(packet: TelemetryPacket, json: boolean, hideLineNumbers = false) {
     if (json) {
         console.log(JSON.stringify(packet));
         return;
@@ -20,7 +40,8 @@ export function printTelemetry(packet: TelemetryPacket, json: boolean) {
 
     for (const [key, value] of Object.entries(packet.strings || {})) {
         if (!system && key.startsWith('$') && key.endsWith('$')) continue;
-        console.log(`  ${key}: ${value}`);
+        const line = key.match(lineKey);
+        console.log(line && hideLineNumbers ? `  ${value}` : `  ${line ? line[1].codePointAt(0)! - 0x180 : key}: ${value}`);
     }
     for (const [key, value] of Object.entries(packet.numbers || {})) {
         console.log(`  ${key}: ${Number(value).toFixed(4)}`);
@@ -162,8 +183,7 @@ function ansiTelemetryLine(key: string, value: string | number) {
     const keyText = String(key);
     // FTC uses a NUL plus an internal line-number character (U+0180 + index)
     // as an internal key for addLine() entries. It is not display content.
-    const linePrefix = /^(?:[\x00\x1b])?[\u0180-\u027f]/;
-    if (linePrefix.test(keyText)) return htmlToAnsi(value);
+    if (lineKey.test(keyText)) return htmlToAnsi(value);
 
     const renderedValue = htmlToAnsi(value);
     if (!keyText) return renderedValue;
@@ -312,7 +332,7 @@ export function subscribeTelemetry(
 export function streamTelemetry(port: number, options: CliOptions) {
     return new Promise<void>((resolve, reject) => {
         let settled = false;
-        const renderer = options.ansi && !options.json ? new LiveTelemetryRenderer() : undefined;
+        const renderer = options.ansi && !options.json && !options.rawLines ? new LiveTelemetryRenderer() : undefined;
         let subscription: TelemetrySubscription | undefined;
 
         const stop = () => finish();
@@ -330,8 +350,13 @@ export function streamTelemetry(port: number, options: CliOptions) {
         };
 
         subscription = subscribeTelemetry(port, (packet) => {
-            if (renderer) renderer.render(packet);
-            else printTelemetry(packet, options.json);
+            if (options.suppressIdleTelemetry && isIdleTelemetry(packet)) return;
+            if (options.rawLines) {
+                const lines = rawTelemetryLines(packet);
+                if (!lines.length) return;
+                for (const line of lines) console.log(line);
+            } else if (renderer) renderer.render(packet);
+            else printTelemetry(packet, options.json, options.hideLineNumbers);
 
             if (options.once) finish();
         }, finish);

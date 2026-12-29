@@ -5,7 +5,10 @@ export interface CliOptions extends RobocolClientOptions {
     commandTimeoutMs: number;
     ansi: boolean;
     json: boolean;
+    rawLines: boolean;
     once: boolean;
+    suppressIdleTelemetry: boolean;
+    hideLineNumbers: boolean;
     noInit: boolean;
     telemetry: boolean;
     transport: UdpTransportStrategy;

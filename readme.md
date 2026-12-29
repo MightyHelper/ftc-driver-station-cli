@@ -48,6 +48,12 @@ separate panes. It removes the FTC line-prefix markers, interprets simple
 colored HTML spans, and renders `h1`–`h4` headings as bold text. Each pane
 includes its local timestamp and packet timestamp. Use `--no-ansi` for the
 line-oriented output or `--json` for machine-readable output.
+Add `--suppress-idle-telemetry` to hide empty packets and the standalone
+`Status : Robot is stopped` message; `--once` then waits for a visible packet.
+Use `--hide-line-numbers` with `--no-ansi` to show FTC line values without their numbers.
+Use `npm run --silent cli -- telemetry --raw-lines > telemetry.csv` to save
+NUL-prefixed telemetry line values without packet headers or battery messages.
+The values are copied as sent; the robot must provide CSV-formatted rows for CSV output.
 To run the daemon explicitly in the foreground, use `npm run cli -- daemon`.
 Use `--robot <address>` to target a specific Robot Controller, otherwise the
 usual `192.168.43.1` and `192.168.49.1` discovery addresses are tried. Run

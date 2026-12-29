@@ -19,6 +19,7 @@ export const Commands = {
     NotifyOpModeList: 'CMD_NOTIFY_OP_MODE_LIST',
     NotifyInitOpMode: 'CMD_NOTIFY_INIT_OP_MODE',
     NotifyRunOpMode: 'CMD_NOTIFY_RUN_OP_MODE',
+    RestartRobot: 'CMD_RESTART_ROBOT',
 } as const;
 
 export interface RobocolClientOptions {
@@ -57,6 +58,7 @@ export default class RobocolClient extends EventEmitter {
     private seqNum = 0;
     private remote?: string;
     private closed = false;
+    private clockOffsetMillis = 0;
 
     constructor(options: RobocolClientOptions = {}) {
         super();
@@ -168,7 +170,8 @@ export default class RobocolClient extends EventEmitter {
         }
 
         gamepad.seqNum = ++this.seqNum;
-        gamepad.timestamp = BigInt(Date.now());
+        // Heartbeat synchronization makes this synthetic timestamp comparable to the RC clock.
+        gamepad.timestamp = BigInt(Date.now() + this.clockOffsetMillis);
 
         return this.transport.send(gamepad.serialize(), this.options.robotPort, this.remote).catch((error) => {
             this.handleTransportError(error);
@@ -252,8 +255,24 @@ export default class RobocolClient extends EventEmitter {
         if (this.remote !== from) return;
 
         if (packet instanceof Command) this.handleCommand(packet);
-        else if (packet instanceof Heartbeat) this.emit('heartbeat', packet);
+        else if (packet instanceof Heartbeat) {
+            this.updateClockOffset(packet, Date.now());
+            this.emit('heartbeat', packet);
+        }
         else if (packet instanceof Telemetry) this.emit('telemetry', packet);
+    }
+
+    private updateClockOffset(heartbeat: Heartbeat, receivedAtMillis: number) {
+        const t0 = Number(heartbeat.t0);
+        const t1 = Number(heartbeat.t1);
+        const t2 = Number(heartbeat.t2);
+        if (![t0, t1, t2].every(Number.isFinite) || t0 <= 0 || t1 <= 0 || t2 <= 0) return;
+
+        const roundTripMillis = (receivedAtMillis - t0) - (t2 - t1);
+        if (roundTripMillis < 0 || roundTripMillis > 5_000) return;
+
+        // NTP estimate: RC clock - DS clock, using DS send/receive and RC receive/send times.
+        this.clockOffsetMillis = Math.round(((t1 - t0) + (t2 - receivedAtMillis)) / 2);
     }
 
     private handleCommand(packet: Command) {

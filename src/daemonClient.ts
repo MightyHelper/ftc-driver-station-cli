@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { request } from 'node:http';
+import { Agent, request } from 'node:http';
 
 import { DAEMON_HOST } from './daemon';
 import { errorMessage, type CliOptions, type DaemonHealth } from './cliTypes';
@@ -19,6 +19,7 @@ export function httpJson<T>(port: number, path: string, method = 'GET', value?: 
             path,
             method,
             headers,
+            agent: DAEMON_HTTP_AGENT,
         }, (response) => {
             let responseBody = '';
             response.setEncoding('utf8');
@@ -53,6 +54,8 @@ export function httpJson<T>(port: number, path: string, method = 'GET', value?: 
         httpRequest.end();
     });
 }
+
+const DAEMON_HTTP_AGENT = new Agent({ keepAlive: true, maxSockets: 2 });
 
 function isConnectionError(error: unknown) {
     const code = (error as { code?: string })?.code;

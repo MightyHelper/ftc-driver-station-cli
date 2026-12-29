@@ -45,7 +45,10 @@ Options:
   --no-ansi            Use the line-oriented telemetry output.
   --live               Alias for --ansi.
   --once               Exit after the first telemetry packet.
+  --suppress-idle-telemetry  Hide empty telemetry and the stopped status.
+  --hide-line-numbers  Hide FTC line numbers in line-oriented output.
   --json               Emit machine-readable JSON.
+  --raw-lines          Output NUL-prefixed telemetry line values only.
   --no-init            With start, send only CMD_RUN_OP_MODE.
   --telemetry          With init/start, also follow telemetry.
   -h, --help           Show this help.
@@ -76,7 +79,10 @@ export function parseArgs(args: string[]): ParsedArgs {
         commandTimeoutMs: 5000,
         ansi: true,
         json: false,
+        rawLines: false,
         once: false,
+        suppressIdleTelemetry: false,
+        hideLineNumbers: false,
         noInit: false,
         telemetry: false,
         transport: 'auto',
@@ -96,6 +102,10 @@ export function parseArgs(args: string[]): ParsedArgs {
             options.json = true;
             continue;
         }
+        if (arg === '--raw-lines') {
+            options.rawLines = true;
+            continue;
+        }
         if (arg === '--ansi' || arg === '--live') {
             options.ansi = true;
             continue;
@@ -106,6 +116,14 @@ export function parseArgs(args: string[]): ParsedArgs {
         }
         if (arg === '--once') {
             options.once = true;
+            continue;
+        }
+        if (arg === '--suppress-idle-telemetry') {
+            options.suppressIdleTelemetry = true;
+            continue;
+        }
+        if (arg === '--hide-line-numbers') {
+            options.hideLineNumbers = true;
             continue;
         }
         if (arg === '--no-init') {
@@ -160,6 +178,7 @@ export function parseArgs(args: string[]): ParsedArgs {
         operands.push(arg);
     }
 
+    if (options.rawLines && options.json) fail('--raw-lines and --json cannot be used together');
     const command = operands.shift() || 'help';
     return { command, operands, options };
 }

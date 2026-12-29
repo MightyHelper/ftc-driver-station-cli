@@ -86,14 +86,22 @@ export class NodeUdpTransport implements UdpTransport {
 // SEND|host|port|base64 and receives PACKET|host|port|base64 lines back.
 const POWERSHELL_UDP_BRIDGE = String.raw`
 $ErrorActionPreference = "Stop"
-$udp = [System.Net.Sockets.UdpClient]::new(__PORT__)
+$udp = [System.Net.Sockets.UdpClient]::new()
+$udp.Client.SetSocketOption(
+    [System.Net.Sockets.SocketOptionLevel]::Socket,
+    [System.Net.Sockets.SocketOptionName]::ReuseAddress,
+    $true)
+$udp.Client.Bind([System.Net.IPEndPoint]::new(
+    [System.Net.IPAddress]::Any, __PORT__))
 $tcp = [System.Net.Sockets.TcpClient]::new()
+$tcp.NoDelay = $true
 $tcp.Connect("__CONTROL_HOST__", __CONTROL_PORT__)
 $stream = $tcp.GetStream()
 $writer = [System.IO.StreamWriter]::new($stream, [System.Text.UTF8Encoding]::new($false))
 $writer.AutoFlush = $true
 $writer.WriteLine("READY")
 $pendingInput = ""
+$addressCache = @{}
 $readBuffer = [byte[]]::new(4096)
 
 try {
@@ -113,11 +121,15 @@ try {
                 throw "Invalid UDP bridge command"
             }
 
-            $addresses = [System.Net.Dns]::GetHostAddresses($parts[1])
-            $address = $addresses | Where-Object {
-                $_.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork
-            } | Select-Object -First 1
-            if ($null -eq $address) { throw "Could not resolve IPv4 address: $($parts[1])" }
+            $address = $addressCache[$parts[1]]
+            if ($null -eq $address) {
+                $addresses = [System.Net.Dns]::GetHostAddresses($parts[1])
+                $address = $addresses | Where-Object {
+                    $_.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork
+                } | Select-Object -First 1
+                if ($null -eq $address) { throw "Could not resolve IPv4 address: $($parts[1])" }
+                $addressCache[$parts[1]] = $address
+            }
 
             $bytes = [System.Convert]::FromBase64String($parts[3])
             $endpoint = [System.Net.IPEndPoint]::new($address, [int]$parts[2])
@@ -131,7 +143,8 @@ try {
             $writer.WriteLine("PACKET|$($remote.Address)|$($remote.Port)|$base64")
         }
 
-        [System.Threading.Thread]::Sleep(1)
+        # Yield without adding a millisecond timer floor; DataAvailable/Available remain bounded.
+        [System.Threading.Thread]::Sleep(0)
     }
 } finally {
     $writer.Dispose()
@@ -242,6 +255,7 @@ export class PowerShellUdpTransport implements UdpTransport {
                 }
 
                 this.controlSocket = socket;
+                socket.setNoDelay(true);
                 socket.setEncoding('utf8');
                 socket.on('data', (data: string) => this.handleControlData(data, () => {
                     if (!ready) {
